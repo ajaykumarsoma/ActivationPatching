@@ -175,3 +175,126 @@ for layer in range(N_LAYERS):
         head_grid[layer, head] = recovery(logit_diff(patched))
 
 print(f"  Done in {time.time() - t1:.1f}s")
+
+# ── Plot 1: Residual stream patching heatmap ──────────────────────────────────
+fig, ax = plt.subplots(figsize=(14, 6))
+im = ax.imshow(resid_grid, aspect="auto", cmap="RdBu",
+               vmin=-0.3, vmax=1.0, origin="upper")
+plt.colorbar(im, ax=ax,
+             label="Logit-diff recovery  (0 = no effect,  1 = full recovery)")
+
+# Mark key positions with colored x-tick labels
+x_labels = list(tok_labels)   # copy
+key_positions = {io_pos: "red", s_pos: "steelblue", s2_pos: "steelblue", end_pos: "gray"}
+ax.set_xticks(range(SEQ_LEN))
+xticklabels = ax.set_xticklabels(x_labels, rotation=45, ha="right", fontsize=8)
+for tick, pos in zip(xticklabels, range(SEQ_LEN)):
+    if pos in key_positions:
+        tick.set_color(key_positions[pos])
+        tick.set_fontweight("bold")
+
+# Add a dashed vertical line for each key position
+for pos, color in key_positions.items():
+    ax.axvline(pos, color=color, linewidth=1.2, linestyle="--", alpha=0.55)
+
+ax.set_yticks(range(N_LAYERS))
+ax.set_yticklabels([f"L{i}" for i in range(N_LAYERS)])
+ax.set_xlabel("Token position  (red = IO name, blue = S / S2 name, gray = END)", fontsize=11)
+ax.set_ylabel("Layer  (resid_pre patched here)", fontsize=11)
+ax.set_title(
+    f"Residual Stream Patching — IOI Task  (GPT-2 Small, {N_PROMPTS} prompt pairs)\n"
+    "Each cell: recovery of correct IO prediction when clean activation is injected at (layer, position)\n"
+    f"Clean LD = {ld_clean:+.2f}  |  Corrupted LD = {ld_corrupted:+.2f}",
+    fontsize=11,
+)
+plt.tight_layout()
+p1 = os.path.join(PLOTS_DIR, "resid_stream_patching.png")
+fig.savefig(p1, dpi=150, bbox_inches="tight"); plt.close(fig)
+print(f"\nSaved → {p1}")
+
+# ── Plot 2: Attention head patching heatmap ───────────────────────────────────
+fig, ax = plt.subplots(figsize=(10, 8))
+im = ax.imshow(head_grid, aspect="auto", cmap="RdBu",
+               vmin=-0.3, vmax=1.0, origin="upper")
+plt.colorbar(im, ax=ax, label="Logit-diff recovery  (0 = none,  1 = full)")
+
+# Annotate cells with recovery values (only non-trivial ones)
+for layer in range(N_LAYERS):
+    for head in range(N_HEADS):
+        v = head_grid[layer, head]
+        if abs(v) > 0.07:
+            color = "white" if abs(v) > 0.35 else "black"
+            ax.text(head, layer, f"{v:.2f}", ha="center", va="center",
+                    fontsize=7, color=color)
+
+ax.set_xticks(range(N_HEADS))
+ax.set_xticklabels([f"H{h}" for h in range(N_HEADS)])
+ax.set_yticks(range(N_LAYERS))
+ax.set_yticklabels([f"L{l}" for l in range(N_LAYERS)])
+ax.set_xlabel("Attention head", fontsize=12)
+ax.set_ylabel("Layer", fontsize=12)
+ax.set_title(
+    f"Attention Head Patching — IOI Task  (GPT-2 Small, {N_PROMPTS} prompt pairs)\n"
+    "Each cell: recovery of IO prediction when clean attn output is injected for this head\n"
+    "(all positions patched;  blue = causally important,  red = suppressive)",
+    fontsize=11,
+)
+plt.tight_layout()
+p2 = os.path.join(PLOTS_DIR, "attn_head_patching.png")
+fig.savefig(p2, dpi=150, bbox_inches="tight"); plt.close(fig)
+print(f"Saved → {p2}")
+
+# ── Plot 3: Top causal heads bar chart ───────────────────────────────────────
+head_scores = sorted(
+    [(head_grid[l, h], l, h) for l in range(N_LAYERS) for h in range(N_HEADS)],
+    reverse=True,
+)
+top_n = 8
+top_scores = head_scores[:top_n]
+labels = [f"L{l}H{h}" for _, l, h in top_scores]
+values = [v          for v, _, _ in top_scores]
+colors = ["#2563eb" if v > 0 else "#dc2626" for v in values]
+
+fig, ax = plt.subplots(figsize=(9, 4))
+bars = ax.bar(labels, values, color=colors, edgecolor="white", linewidth=0.5)
+ax.axhline(0, color="black", linewidth=0.8)
+ax.axhline(1, color="green", linewidth=1.0, linestyle="--",
+           label="Full recovery (1.0)", alpha=0.7)
+for bar, val in zip(bars, values):
+    ax.text(bar.get_x() + bar.get_width() / 2, val + 0.01,
+            f"{val:.2f}", ha="center", va="bottom", fontsize=9)
+ax.set_ylim(-0.1, max(values) + 0.15)
+ax.set_ylabel("Logit-diff recovery", fontsize=11)
+ax.set_xlabel("Attention head", fontsize=11)
+ax.set_title(
+    f"Top {top_n} Causal Attention Heads — IOI Task  (GPT-2 Small)\n"
+    "Blue = restore IO prediction  |  recovery > 0.2 suggests causal involvement",
+    fontsize=11,
+)
+ax.legend(fontsize=9)
+ax.grid(axis="y", alpha=0.3)
+plt.tight_layout()
+p3 = os.path.join(PLOTS_DIR, "top_causal_heads.png")
+fig.savefig(p3, dpi=150, bbox_inches="tight"); plt.close(fig)
+print(f"Saved → {p3}")
+
+# ── Summary ───────────────────────────────────────────────────────────────────
+print()
+print("=" * 60)
+print("EXPERIMENT COMPLETE")
+print("=" * 60)
+print(f"\nBaseline:  clean LD = {ld_clean:+.3f}  |  corrupted LD = {ld_corrupted:+.3f}")
+print(f"\nTop 5 causal attention heads (recovery):")
+for v, layer, head in head_scores[:5]:
+    print(f"  L{layer}H{head}: {v:.3f}")
+peak_resid = sorted(
+    [(resid_grid[l, p], l, p) for l in range(N_LAYERS) for p in range(SEQ_LEN)],
+    reverse=True,
+)
+print(f"\nTop 5 (layer, position) combinations in residual stream:")
+for v, layer, pos in peak_resid[:5]:
+    print(f"  L{layer} pos={pos} ('{tok_labels[pos].strip()}'): {v:.3f}")
+print(f"\nPlots saved to {PLOTS_DIR}/")
+print(f"  1. resid_stream_patching.png  — where in (layer, pos) is IO info stored")
+print(f"  2. attn_head_patching.png     — which heads are causally responsible")
+print(f"  3. top_causal_heads.png       — ranked bar chart of causal heads")
