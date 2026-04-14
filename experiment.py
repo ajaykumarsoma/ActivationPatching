@@ -124,3 +124,29 @@ print(f"  LD range:     {ld_range:.3f}  (denominator for recovery metric)")
 def recovery(ld_patched: float) -> float:
     """Fraction of logit-diff range recovered. 0 = no effect, 1 = full recovery."""
     return (ld_patched - ld_corrupted) / (ld_range + 1e-8)
+
+# ── Experiment 1: Residual stream patching ────────────────────────────────────
+# For each (layer, position): inject the *clean* residual stream value at that
+# single (layer, pos) into the otherwise *corrupted* forward pass.
+# High recovery → the information at that (layer, pos) is causally necessary.
+print(f"\n[1/2] Residual stream patching ({N_LAYERS} layers × {SEQ_LEN} positions)...")
+t0 = time.time()
+resid_grid = np.zeros((N_LAYERS, SEQ_LEN))
+
+for layer in range(N_LAYERS):
+    hook_name   = f"blocks.{layer}.hook_resid_pre"
+    clean_resid = clean_cache[hook_name]         # (N_PROMPTS, SEQ_LEN, D_MODEL)
+
+    for pos in range(SEQ_LEN):
+        # Default-arg binding captures clean_resid and pos at loop time (not by ref).
+        def patch_resid(value, hook, cr=clean_resid, p=pos):
+            value[:, p, :] = cr[:, p, :]
+            return value
+
+        with torch.no_grad():
+            patched = model.run_with_hooks(
+                corrupted_tokens, fwd_hooks=[(hook_name, patch_resid)]
+            )
+        resid_grid[layer, pos] = recovery(logit_diff(patched))
+
+print(f"  Done in {time.time() - t0:.1f}s")
