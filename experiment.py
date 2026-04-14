@@ -55,3 +55,46 @@ NAME_PAIRS = [
     ("Tom",  "Bob"),    # clean: predict " Tom"  | corrupted: predict " Bob"
     ("Ann",  "Jack"),   # clean: predict " Ann"  | corrupted: predict " Jack"
 ]
+TEMPLATE = "When {0} and {1} went to the store, {1} gave a drink to"
+
+# ── Load model ────────────────────────────────────────────────────────────────
+print("=" * 60)
+print("Activation Patching — IOI Task (Wang et al. 2022)")
+print("=" * 60)
+print(f"Device: {DEVICE}  |  Model: GPT-2 Small (124M)")
+print("Loading model...")
+model = HookedTransformer.from_pretrained("gpt2", device=DEVICE)
+model.eval()
+N_LAYERS = model.cfg.n_layers   # 12
+N_HEADS  = model.cfg.n_heads    # 12
+D_MODEL  = model.cfg.d_model    # 768
+
+# ── Build prompts ─────────────────────────────────────────────────────────────
+clean_prompts     = [TEMPLATE.format(io, s)  for io, s in NAME_PAIRS]
+corrupted_prompts = [TEMPLATE.format(s, io)  for io, s in NAME_PAIRS]
+clean_tokens     = model.to_tokens(clean_prompts)      # (n_prompts, seq_len)
+corrupted_tokens = model.to_tokens(corrupted_prompts)
+assert clean_tokens.shape == corrupted_tokens.shape, \
+    f"Token shape mismatch: {clean_tokens.shape} vs {corrupted_tokens.shape}"
+N_PROMPTS, SEQ_LEN = clean_tokens.shape
+
+# ── Tokenisation check ────────────────────────────────────────────────────────
+# Each name must be a single token; otherwise position-based patching is off.
+for io_name, s_name in NAME_PAIRS:
+    for name in (io_name, s_name):
+        n = model.to_tokens(" " + name, prepend_bos=False).shape[1]
+        if n != 1:
+            raise ValueError(f"'{name}' tokenises to {n} tokens — use a different name.")
+print(f"  {N_PROMPTS} prompt pairs | {SEQ_LEN} tokens each | all names = 1 token ✓")
+
+# ── Key token positions (same for all prompts; derived from first pair) ───────
+tok_list = clean_tokens[0].tolist()
+io_tok = model.to_tokens(" " + NAME_PAIRS[0][0], prepend_bos=False)[0, 0].item()
+s_tok  = model.to_tokens(" " + NAME_PAIRS[0][1], prepend_bos=False)[0, 0].item()
+io_pos  = tok_list.index(io_tok)
+s_pos   = tok_list.index(s_tok)
+s2_pos  = len(tok_list) - 1 - tok_list[::-1].index(s_tok)  # last occurrence
+end_pos = SEQ_LEN - 1
+tok_labels = [model.tokenizer.decode([t]) for t in tok_list]
+print(f"  Positions — IO={io_pos}('{tok_labels[io_pos].strip()}')  "
+      f"S={s_pos}  S2={s2_pos}  END={end_pos}")
