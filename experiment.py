@@ -150,3 +150,28 @@ for layer in range(N_LAYERS):
         resid_grid[layer, pos] = recovery(logit_diff(patched))
 
 print(f"  Done in {time.time() - t0:.1f}s")
+
+# ── Experiment 2: Attention head patching ─────────────────────────────────────
+# For each (layer, head): inject the *clean* per-head attention output z
+# (at ALL positions) into the corrupted run.
+# This tests whether the attention pattern computed by this head is causal.
+print(f"\n[2/2] Attention head patching ({N_LAYERS} layers × {N_HEADS} heads)...")
+t1 = time.time()
+head_grid = np.zeros((N_LAYERS, N_HEADS))
+
+for layer in range(N_LAYERS):
+    hook_name = f"blocks.{layer}.attn.hook_z"
+    clean_z   = clean_cache[hook_name]   # (N_PROMPTS, SEQ_LEN, N_HEADS, d_head)
+
+    for head in range(N_HEADS):
+        def patch_head(value, hook, cz=clean_z, h=head):
+            value[:, :, h, :] = cz[:, :, h, :]   # patch all positions, this head
+            return value
+
+        with torch.no_grad():
+            patched = model.run_with_hooks(
+                corrupted_tokens, fwd_hooks=[(hook_name, patch_head)]
+            )
+        head_grid[layer, head] = recovery(logit_diff(patched))
+
+print(f"  Done in {time.time() - t1:.1f}s")
