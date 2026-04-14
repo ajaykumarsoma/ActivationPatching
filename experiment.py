@@ -98,3 +98,29 @@ end_pos = SEQ_LEN - 1
 tok_labels = [model.tokenizer.decode([t]) for t in tok_list]
 print(f"  Positions — IO={io_pos}('{tok_labels[io_pos].strip()}')  "
       f"S={s_pos}  S2={s2_pos}  END={end_pos}")
+
+# ── Logit difference metric ───────────────────────────────────────────────────
+def logit_diff(logits: torch.Tensor) -> float:
+    """Average logit(IO_name) - logit(S_name) at the final token, over all prompts."""
+    diffs = []
+    for i, (io, s) in enumerate(NAME_PAIRS):
+        io_id = model.to_tokens(" " + io,  prepend_bos=False)[0, 0].item()
+        s_id  = model.to_tokens(" " + s,   prepend_bos=False)[0, 0].item()
+        diffs.append((logits[i, -1, io_id] - logits[i, -1, s_id]).item())
+    return float(np.mean(diffs))
+
+# ── Baseline ──────────────────────────────────────────────────────────────────
+print("\nComputing baseline...")
+with torch.no_grad():
+    clean_logits,     clean_cache     = model.run_with_cache(clean_tokens)
+    corrupted_logits, corrupted_cache = model.run_with_cache(corrupted_tokens)
+ld_clean     = logit_diff(clean_logits)
+ld_corrupted = logit_diff(corrupted_logits)
+ld_range     = ld_clean - ld_corrupted
+print(f"  Clean LD:     {ld_clean:+.3f}  (positive → model prefers IO name)")
+print(f"  Corrupted LD: {ld_corrupted:+.3f}  (negative → model prefers swapped name)")
+print(f"  LD range:     {ld_range:.3f}  (denominator for recovery metric)")
+
+def recovery(ld_patched: float) -> float:
+    """Fraction of logit-diff range recovered. 0 = no effect, 1 = full recovery."""
+    return (ld_patched - ld_corrupted) / (ld_range + 1e-8)
